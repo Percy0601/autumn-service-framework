@@ -2,13 +2,13 @@
 
 基于 Apache Thrift 的轻量服务治理框架：服务注册发现、连接池、健康检查、泳道路由；支持 Spring Boot Starter 与原生 Java API，兼容 GraalVM Native Image。
 
-**稳定版 1.0.0-RELEASE 已发布至 Maven Central**（`xyz.we-win.autumn`），要求 JDK 25+。
+**稳定版 1.1.0-RELEASE 已发布至 Maven Central**（`xyz.we-win.autumn`），要求 JDK 25+。
 
 ```xml
 <dependency>
     <groupId>xyz.we-win.autumn</groupId>
     <artifactId>autumn-spring-boot-starter</artifactId>
-    <version>1.1.0-SNAPSHOT</version>
+    <version>1.2.0-SNAPSHOT</version>
 </dependency>
 ```
 

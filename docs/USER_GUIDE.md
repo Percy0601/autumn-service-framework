@@ -1,6 +1,6 @@
 # Autumn Framework 使用说明文档
 
-> 稳定版：1.0.0-RELEASE（已发布至 Maven Central）｜ 适用 JDK 25+ ｜ 更新日期：2026-11-12
+> 稳定版：1.1.0-RELEASE（已发布至 Maven Central）｜ 适用 JDK 25+ ｜ 更新日期：2026-12-22
 
 本手册覆盖 Autumn Framework（秋实框架）的接入、运行机制与全部配置项，包含：
 
@@ -719,7 +719,7 @@ curl 'http://localhost:8081/boot-sample-consumer/hello?name=autumn'
 
 ## 10. 构建与发布
 
-> 稳定版 `1.0.0-RELEASE` 已发布至 Maven Central（`xyz.we-win.autumn`）；仓库主分支为 `1.1.0-SNAPSHOT` 开发线。发布使用 `mvn -Prelease deploy`（GPG 签名、sources / javadoc 已在 pom 中配置，认证读 `settings.xml` 的 `central` server token）。
+> 稳定版 `1.1.0-RELEASE` 已发布至 Maven Central（`xyz.we-win.autumn`）；仓库主分支为 `1.2.0-SNAPSHOT` 开发线。发布使用 `mvn -Prelease deploy`（GPG 签名、sources / javadoc 已在 pom 中配置，认证读 `settings.xml` 的 `central` server token）。
 
 ```bash
 # 全量构建（跳过测试）
@@ -737,7 +737,7 @@ mvn test
 
 - JDK 25+、Maven 3.8+
 - 可执行 jar 为 `target/*-exec.jar`（`exec` classifier），主 jar 为普通 jar；重复 `package` 不会二次 repackage，也不产生 `*.jar.original`，细节见 [Q8](#11-常见问题)
-- 开发线构建时模块间通过 reactor 解析，`annotationProcessorPaths` 中的 `1.1.0-SNAPSHOT` 坐标会优先从 reactor 解析
+- 开发线构建时模块间通过 reactor 解析，`annotationProcessorPaths` 中的 `1.2.0-SNAPSHOT` 坐标会优先从 reactor 解析
 - 两个 boot sample 走的是「只引 starter + `<maven.compiler.proc>full</maven.compiler.proc>`」的精简方式（见 [3.1 第 5 步](#31-spring-boot-starter-方式推荐)），不声明 `annotationProcessorPaths`
 
 **GraalVM Native Image**
