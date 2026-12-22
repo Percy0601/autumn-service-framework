@@ -29,6 +29,10 @@
 #   MODULES=autumn-samples/autumn-sample-boot-provider ./scripts/build-native.sh
 #   MODULES=autumn-samples/autumn-spring-cloud-examples/autumn-spring-cloud-examples-provider,autumn-samples/autumn-spring-cloud-examples/autumn-spring-cloud-examples-consumer ./scripts/build-native.sh
 #   SKIP_INSTALL=1 ./scripts/build-native.sh         # reuse already installed snapshots
+#   NATIVE_IMAGE_XMX=24g ./scripts/build-native.sh   # native-image host JVM heap (default 16g;
+#                                                    # 64G MacBook: use scripts/build-native-macbook.sh)
+#   NATIVE_IMAGE_PARALLELISM=4 ./scripts/build-native.sh  # max build threads (default 4, keeps
+#                                                         # the CPU from pegging all cores at 95°C)
 #   CHECK_ONLY=1 ./scripts/build-native.sh           # verify toolchain only, build nothing
 #   FORCE_UPDATE=1 ./scripts/build-native.sh         # add -U to force remote metadata refresh
 #   GRAALVM_HOME=/path/to/graalvm ./scripts/build-native.sh
@@ -158,6 +162,12 @@ if [ "${CHECK_ONLY:-0}" = "1" ]; then
 fi
 
 MODULES="${MODULES:-autumn-samples/autumn-sample-boot-provider,autumn-samples/autumn-sample-boot-consumer}"
+# native-image 宿主 JVM 堆上限：普通机器默认 16g（pom 中的 native.image.xmx 同值），
+# 64G 的 MacBook 用 scripts/build-native-macbook.sh 或 env 传 24g 覆盖。
+NATIVE_IMAGE_XMX="${NATIVE_IMAGE_XMX:-16g}"
+# native-image 并行线程上限：默认 4，避免 8 核 16 线程笔记本全核满载飙到 95°C；
+# 想跑满核心可传 NATIVE_IMAGE_PARALLELISM=8（pom 中的 native.image.parallelism 同值）。
+NATIVE_IMAGE_PARALLELISM="${NATIVE_IMAGE_PARALLELISM:-4}"
 
 MVN_UPDATE=""
 if [ "${FORCE_UPDATE:-0}" = "1" ]; then
@@ -169,8 +179,8 @@ if [ "${SKIP_INSTALL:-0}" != "1" ]; then
   mvn -B ${MVN_UPDATE:-} -DskipTests clean install
 fi
 
-echo "[2/2] AOT + native-image compile: $MODULES"
-mvn -B ${MVN_UPDATE:-} -Pnative -DskipTests -pl "$MODULES" native:compile
+echo "[2/2] AOT + native-image compile: $MODULES (host JVM -Xmx$NATIVE_IMAGE_XMX, parallelism=$NATIVE_IMAGE_PARALLELISM)"
+mvn -B ${MVN_UPDATE:-} -Pnative -DskipTests -Dnative.image.xmx="$NATIVE_IMAGE_XMX" -Dnative.image.parallelism="$NATIVE_IMAGE_PARALLELISM" -pl "$MODULES" native:compile
 
 echo "native images:"
 for m in ${MODULES//,/ }; do

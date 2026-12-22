@@ -74,6 +74,9 @@
                             <imageName>autumn-sample-boot-consumer-native</imageName>
                             <buildArgs>
                                 <buildArg>-H:+ReportExceptionStackTraces</buildArg>
+                                <!-- 限制并行线程数控制发热；子模块显式声明 buildArgs 会覆盖
+                                     pluginManagement 中同名的 buildArgs，所以这里必须再写一遍 -->
+                                <buildArg>--parallelism=${native.image.parallelism}</buildArg>
                                 <!-- 反射/资源/动态代理元数据全部在构建期产生：
                                      autumn-compiler 的 JSR-269 处理器写 META-INF/native-image/xyz.we-win.autumn/autumn-*-hints/，
                                      TomcatNativeHints 走 Spring AOT；native-image 自动合并，无需 -H:*ConfigurationResources -->

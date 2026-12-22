@@ -79,6 +79,14 @@
         <freemarker.version>2.3.35</freemarker.version>
         <javax-annotation-api.version>1.3.2</javax-annotation-api.version>
         <autumn-cloud-extension.version>1.0.0-RELEASE</autumn-cloud-extension.version>
+        <!-- native-image 宿主 JVM 堆上限（-J-Xmx）：默认 16g，适配 32G 内存的普通机器；
+             64G 的 MacBook 用 scripts/build-native-macbook.sh 覆盖为 24g：
+             mvn -Dnative.image.xmx=24g ... 或 export NATIVE_IMAGE_XMX=24g -->
+        <native.image.xmx>16g</native.image.xmx>
+        <!-- native-image 构建最大并行线程数（native-image 的 parallelism 参数）：默认 4，
+             避免 8 核 16 线程笔记本全核满载直冲 95°C；构建耗时差别不大，
+             想跑满核心可 -Dnative.image.parallelism=8 覆盖 -->
+        <native.image.parallelism>4</native.image.parallelism>
     </properties>
 
     <dependencies>
@@ -232,6 +240,21 @@
                     <artifactId>spring-boot-maven-plugin</artifactId>
                     <configuration>
                         <classifier>exec</classifier>
+                    </configuration>
+                </plugin>
+                <!-- native-image 构建时给宿主 JVM 设堆上限（-J-Xmx），各 sample 的 native profile
+                     无需重复配置；插件会把 jvmArg 自动加上 -J 前缀传给 native-image。
+                     堆开大能减少分析阶段 GC 抖动，但不是越大越好，按机器内存留足余量即可。 -->
+                <plugin>
+                    <groupId>org.graalvm.buildtools</groupId>
+                    <artifactId>native-maven-plugin</artifactId>
+                    <configuration>
+                        <jvmArgs>
+                            <jvmArg>-Xmx${native.image.xmx}</jvmArg>
+                        </jvmArgs>
+                        <buildArgs>
+                            <buildArg>--parallelism=${native.image.parallelism}</buildArg>
+                        </buildArgs>
                     </configuration>
                 </plugin>
             </plugins>
