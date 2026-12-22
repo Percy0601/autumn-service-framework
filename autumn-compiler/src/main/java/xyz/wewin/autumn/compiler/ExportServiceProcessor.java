@@ -1,6 +1,7 @@
 package xyz.wewin.autumn.compiler;
 
 import java.io.Writer;
+import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
@@ -15,7 +16,11 @@ import javax.annotation.processing.SupportedAnnotationTypes;
 import javax.annotation.processing.SupportedSourceVersion;
 import javax.lang.model.SourceVersion;
 import javax.lang.model.element.Element;
+import javax.lang.model.element.ExecutableElement;
+import javax.lang.model.element.Modifier;
 import javax.lang.model.element.TypeElement;
+import javax.lang.model.element.VariableElement;
+import javax.lang.model.type.TypeMirror;
 import javax.tools.FileObject;
 import javax.tools.JavaFileObject;
 import javax.tools.StandardLocation;
@@ -24,6 +29,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import xyz.wewin.autumn.compiler.model.ExportEntry;
+import xyz.wewin.autumn.compiler.model.MethodElement;
 import xyz.wewin.autumn.compiler.model.TargetClass;
 import xyz.wewin.autumn.compiler.util.ClassNameUtil;
 import xyz.wewin.autumn.compiler.util.ClassResolverUtil;
@@ -99,9 +105,47 @@ public class ExportServiceProcessor extends AbstractProcessor {
         entry.setInterfaceName(ifaceName);
         entry.setName(targetClass.getName());
         entry.setMethods(targetClass.getMethods());
+        entry.setIfaceMethods(resolveIfaceMethods(ifaceName, implName));
         state.addExportEntry(entry);
         pending.add(implName);
         log.info("autumn export collect entry:{}", entry);
+    }
+
+    /**
+     * 解析 thrift Iface 接口的方法列表：生成带过滤器链的 Iface 包装实现必须严格覆盖接口方法，
+     * 不能用实现类自身的方法（实现类可能还有接口之外的 public 方法）。
+     */
+    private List<MethodElement> resolveIfaceMethods(String ifaceName, String implName) {
+        TypeElement ifaceElement = processingEnv.getElementUtils().getTypeElement(ifaceName);
+        if (Objects.isNull(ifaceElement)) {
+            log.warn("autumn export iface element not found, skip filter wrapper generation. iface:{}, impl:{}",
+                    ifaceName, implName);
+            return List.of();
+        }
+        List<MethodElement> methods = new ArrayList<>();
+        for (Element enclosed : ifaceElement.getEnclosedElements()) {
+            if (!(enclosed instanceof ExecutableElement ee)) {
+                continue;
+            }
+            if (ee.getModifiers().contains(Modifier.STATIC)) {
+                continue;
+            }
+            MethodElement method = new MethodElement();
+            method.setName(ee.getSimpleName().toString());
+            method.setReturnType(ee.getReturnType().toString());
+            List<String> paramTypes = new ArrayList<>();
+            List<String> rawParamTypes = new ArrayList<>();
+            for (VariableElement ve : ee.getParameters()) {
+                TypeMirror paramType = ve.asType();
+                paramTypes.add(paramType.toString());
+                rawParamTypes.add(processingEnv.getTypeUtils().erasure(paramType).toString());
+            }
+            method.setParamTypes(paramTypes);
+            method.setRawParamTypes(rawParamTypes);
+            method.setExceptions(ee.getThrownTypes().stream().map(TypeMirror::toString).toList());
+            methods.add(method);
+        }
+        return methods;
     }
 
     private void writePending() {
@@ -121,7 +165,7 @@ public class ExportServiceProcessor extends AbstractProcessor {
                 // must close the writer: javac skips generated sources whose writer is left open
                 try (Writer sourceWriter = builderFile.openWriter()) {
                     FreemarkerUtil.handleServer(packageName, simpleClassName, implFullName, ifaceName,
-                            ifaceOuterName, sourceWriter);
+                            ifaceOuterName, entry.getIfaceMethods(), sourceWriter);
                 }
                 generatedAssemblers.add(generatedFullName);
                 // ServiceLoader 通过 Class.newInstance 实例化 assembler，反射元数据必须注册

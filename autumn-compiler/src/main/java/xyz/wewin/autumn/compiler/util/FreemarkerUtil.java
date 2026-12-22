@@ -1,5 +1,6 @@
 package xyz.wewin.autumn.compiler.util;
 
+import xyz.wewin.autumn.compiler.model.MethodElement;
 import xyz.wewin.autumn.compiler.model.ReferenceEntry;
 import freemarker.template.Configuration;
 import freemarker.template.Template;
@@ -8,6 +9,7 @@ import lombok.extern.slf4j.Slf4j;
 
 import java.io.Writer;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -38,10 +40,12 @@ public class FreemarkerUtil {
      * @param implClassName  implementation class full name
      * @param ifaceName      thrift Iface interface full name, e.g. com.x.SomeService.Iface
      * @param ifaceOuterName thrift outer class full name, e.g. com.x.SomeService
+     * @param methods        thrift Iface interface methods, used to generate the filtered Iface wrapper
      * @param writer         source file writer
      */
     public static void handleServer(String packageName, String simpleName, String implClassName,
-                                    String ifaceName, String ifaceOuterName, Writer writer) {
+                                    String ifaceName, String ifaceOuterName,
+                                    List<MethodElement> methods, Writer writer) {
         try {
             Template template = loadTemplate("export.ftl");
             Map<String, Object> root = new HashMap<>();
@@ -50,6 +54,7 @@ public class FreemarkerUtil {
             root.put("implClassName", implClassName);
             root.put("ifaceName", ifaceName);
             root.put("ifaceOuterName", ifaceOuterName);
+            root.put("methods", methods == null ? List.of() : methods);
             template.process(root, writer);
             writer.flush();
         } catch (Exception e) {

@@ -18,5 +18,9 @@ public class ExportEntry {
     private String proxyTypeName;
     private String proxyBeanName;
     private List<TargetMethod> methods;
+    /**
+     * thrift Iface 接口方法，用于生成带过滤器链的 Iface 包装实现
+     */
+    private List<MethodElement> ifaceMethods;
 
 }

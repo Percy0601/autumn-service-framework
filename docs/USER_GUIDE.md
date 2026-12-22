@@ -430,6 +430,35 @@ try {
 - 示例入口：`GET /boot-sample-consumer/hello?traffic=gray`。自动化用例见
   `TrafficRouterTest`、`TrafficRoutingBagTest`、`ExtensionRegistryDiscoveryTest`。
 
+### 4.7 过滤器链（AutumnFilter，参考 Dubbo Filter 简化）
+
+在消费端/服务端调用前后插入横切逻辑（鉴权、耗时统计、隐式参数改写、降级短路等），API 只有 4 个核心类型
+（`AutumnFilter` / `AutumnInvoker` / `AutumnInvocation` / `AutumnFilterChain`）+ `@Activate` 注解，
+接口签名同步、无 Future/Result 包装：
+
+```java
+public interface AutumnFilter {
+    Object invoke(AutumnInvoker next, AutumnInvocation invocation) throws TException;
+    default String name() { return getClass().getSimpleName(); }
+}
+```
+
+- **编写过滤器**：`next.invoke(invocation)` 继续调用并拿到返回值（可改写后返回）；读写
+  `invocation.getArgument/setArgument` 与 `invocation.getAttachment/setAttachment`；不调用 `next` 即短路；抛异常即失败。
+- **作用侧与顺序**：`@Activate(group = AutumnFilterChain.PROVIDER / CONSUMER, order = 100)`，
+  order 越小越外层；同 order 按类全限定名排序；不写 group 表示两侧生效。
+- **扩展方式（任选其一）**：
+  1. 标准 SPI：实现类写入 `META-INF/services/xyz.wewin.autumn.api.extension.AutumnFilter`（第三方 jar 直接放入 classpath 即生效，参考 `autumn-sample-boot-provider` / `autumn-sample-boot-consumer` 的 `ProviderSampleFilter`、`ConsumerSampleFilter`）；
+  2. Spring Bean：实现类声明为 `@Component` / `@Bean`，`AutumnBeanPostProcessor` 自动注册（无需 SPI 反射）；
+  3. 编程式：`AutumnFilterChain.register(filter)` 或 `AutumnFilterChain.register(side, filter, order)`；`reset()` 清空。
+- **隐式参数集成**：消费端进入链时复制 `AttachmentContext.snapshot()`，过滤器改写后由生成代理
+  `protocol.setExplicitAttachment(invocation.getAttachments())` 出站（不依赖 ThreadLocal）；服务端过滤器改写
+  的隐式参数在业务实现执行前同步回 `AttachmentContext`，业务代码与下游 RPC 读到改写后的值。
+- **性能**：链按 `side + service` 懒构建缓存；链为空时直接执行最终调用，无额外包装。
+- **GraalVM Native Image**：生成代理/装配器以 lambda 静态调用 `AutumnFilterChain.invokeConsumer/invokeProvider`，
+  零反射；SPI descriptor 由 Spring AOT 资源提示 `META-INF/services/.*` 收录，或直接把过滤器声明为 Spring Bean
+  （最推荐，零反射元数据）。示例见 `ProviderFilterSampleTest`、`ConsumerFilterSampleTest`。
+
 ## 5. 配置文档
 
 ### 5.1 配置来源与加载优先级
@@ -811,4 +840,6 @@ SPI 文件来自 `META-INF/services`，删除或变更后**必须 `mvn clean`** 
 
 `1.0.0-RELEASE` 已发布至 Maven Central。Spring Boot Starter 与原生 Java API、JSR-269 编译期代码生成、ConcurrentBag 连接池、控制面 API、四种注册后端（multicast / consul / nacos / direct）、泳道路由与 GraalVM Native Image 示例均已可用。
 
-后续方向：`AutumnFilter` 过滤器链与熔断降级、控制面治理工具（服务列表 / 上下线 / 路由）、native 构建 CI、JPMS 完善。
+过滤器链（`AutumnFilter`，SPI / Spring Bean / 编程式注册）已接入消费端与服务端生成代码及 Spring 回退路径。
+
+后续方向：熔断降级、控制面治理工具（服务列表 / 上下线 / 路由）、native 构建 CI、JPMS 完善。

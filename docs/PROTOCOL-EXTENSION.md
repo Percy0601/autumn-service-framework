@@ -4,7 +4,10 @@
 
 把 `autumn-api` 中 `xyz.wewin.autumn.api.extension` 的 7 个类整体迁入新模块
 `autumn-protocol-extension`（`AttachableBinaryProtocol` / `AttachableProcessor` /
-`AttachmentContext` / `AutumnFilter` / `JoinPoint` / `AutumnServiceAssembler` / `TrafficRouter`）。
+`AttachmentContext` / `AutumnFilter` / `AutumnServiceAssembler` / `TrafficRouter`）。
+
+> 2026-12-22：`AutumnFilter` 已重写为过滤器链接口（配套 `AutumnInvoker` / `AutumnInvocation` / `@Activate` /
+> `AutumnFilterChain`），删除未使用的 `JoinPoint`，用法见 `docs/USER_GUIDE.md` 4.7。
 
 - **包名保持不变**：SPI 文件名、注解处理器模板、native hints、30+ 处 import 全部零改动。
 - `ServiceConfig` 中一行未使用的 `AttachableProcessor` import 已删除，否则

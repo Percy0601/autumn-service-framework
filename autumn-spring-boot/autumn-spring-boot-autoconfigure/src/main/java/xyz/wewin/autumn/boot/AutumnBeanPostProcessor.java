@@ -36,6 +36,8 @@ import xyz.wewin.autumn.api.config.ServiceConfig;
 import xyz.wewin.autumn.api.enums.RegistryTypeEnum;
 import xyz.wewin.autumn.api.extension.AttachableBinaryProtocol;
 import xyz.wewin.autumn.api.extension.AttachableProcessor;
+import xyz.wewin.autumn.api.extension.AutumnFilter;
+import xyz.wewin.autumn.api.extension.AutumnFilterChain;
 import xyz.wewin.autumn.api.extension.AutumnServiceAssembler;
 import xyz.wewin.autumn.api.util.AutumnException;
 import xyz.wewin.autumn.api.util.SpiUtil;
@@ -159,6 +161,10 @@ public class AutumnBeanPostProcessor implements BeanPostProcessor {
 
     @Override
     public Object postProcessAfterInitialization(Object bean, String beanName) throws BeansException {
+        // Spring Bean 形式的 AutumnFilter 自动注册进过滤器链（native-image 下零反射扩展）
+        if (bean instanceof AutumnFilter filter) {
+            AutumnFilterChain.register(filter);
+        }
         exportService(bean);
         injectReference(bean);
         return bean;
@@ -201,7 +207,9 @@ public class AutumnBeanPostProcessor implements BeanPostProcessor {
             try {
                 String outer = iface.getName().substring(0, iface.getName().length() - THRIFT_IFACE_SUFFIX.length());
                 Class<?> processorClass = Class.forName(outer + "$Processor");
-                Object processor = processorClass.getConstructor(iface).newInstance(bean);
+                // 未生成装配器时走运行时回退：JDK 代理包装业务实现，使其同样经过服务端过滤器链
+                Object filtered = AutumnFilterChain.wrapProvider(iface, bean);
+                Object processor = processorClass.getConstructor(iface).newInstance(filtered);
                 ServiceConfig<Object> config = new ServiceConfig<>();
                 config.setInterfaceClass(iface);
                 config.setRef(new AttachableProcessor((TProcessor) processor));
@@ -367,37 +375,66 @@ public class AutumnBeanPostProcessor implements BeanPostProcessor {
                     default -> method.invoke(proxy, args);
                 };
             }
-            ConcurrentBagEntry entry = null;
-            boolean discard = false;
-            try {
-                entry = AutumnPool.getInstance().borrow(service);
-                if (Objects.isNull(entry)) {
-                    throw new AutumnException("autumn reference no available instance, service: " + service);
-                }
-                TTransport transport = entry.getEntry();
-                TProtocol protocol = new AttachableBinaryProtocol(transport);
-                TMultiplexedProtocol multiplexedProtocol = new TMultiplexedProtocol(protocol, iface.getName());
-                Object client = clientConstructor(iface).newInstance(multiplexedProtocol);
-                try {
-                    return method.invoke(client, args);
-                } catch (InvocationTargetException e) {
-                    throw e.getCause();
-                }
-            } catch (TException e) {
-                // 传输/协议异常后连接状态不可信，不能再放回池里
-                discard = true;
-                throw e;
-            } finally {
-                if (Objects.nonNull(entry)) {
-                    if (discard) {
-                        AutumnPool.getInstance().discard(entry);
-                    } else {
-                        AutumnPool.getInstance().requite(entry);
-                    }
-                }
-            }
+            Object[] arguments = args == null ? new Object[0] : args;
+            return AutumnFilterChain.invokeConsumer(service, iface, method.getName(),
+                    method.getParameterTypes(), arguments, invocation -> {
+                        ConcurrentBagEntry entry = null;
+                        boolean discard = false;
+                        try {
+                            entry = AutumnPool.getInstance().borrow(service);
+                            if (Objects.isNull(entry)) {
+                                throw new AutumnException("autumn reference no available instance, service: " + service);
+                            }
+                            TTransport transport = entry.getEntry();
+                            AttachableBinaryProtocol protocol = new AttachableBinaryProtocol(transport);
+                            // 使用本次调用的隐式参数（过滤器可修改），不依赖线程 ThreadLocal
+                            protocol.setExplicitAttachment(invocation.getAttachments());
+                            TMultiplexedProtocol multiplexedProtocol = new TMultiplexedProtocol(protocol, iface.getName());
+                            Object client;
+                            try {
+                                client = clientConstructor(iface).newInstance(multiplexedProtocol);
+                            } catch (ReflectiveOperationException e) {
+                                discard = true;
+                                throw new AutumnException("autumn invoke thrift client fail, service: " + service, e);
+                            }
+                            try {
+                                return method.invoke(client, invocation.getArguments());
+                            } catch (InvocationTargetException e) {
+                                throw rethrow(e.getCause());
+                            } catch (IllegalAccessException e) {
+                                throw new AutumnException("autumn invoke method fail, service: " + service
+                                        + ", method: " + method.getName(), e);
+                            }
+                        } catch (TException e) {
+                            // 传输/协议异常后连接状态不可信，不能再放回池里
+                            discard = true;
+                            throw e;
+                        } finally {
+                            if (Objects.nonNull(entry)) {
+                                if (discard) {
+                                    AutumnPool.getInstance().discard(entry);
+                                } else {
+                                    AutumnPool.getInstance().requite(entry);
+                                }
+                            }
+                        }
+                    });
         };
         return Proxy.newProxyInstance(iface.getClassLoader(), new Class<?>[]{iface}, handler);
+    }
+
+    /** 反射调用解包：TException 原样返回，运行时异常/Error 直接抛出，其余受检异常包成 AutumnException */
+    private static TException rethrow(Throwable cause) {
+        if (cause instanceof TException te) {
+            return te;
+        }
+        if (cause instanceof RuntimeException re) {
+            throw re;
+        }
+        if (cause instanceof Error error) {
+            throw error;
+        }
+        throw new AutumnException("autumn remote invoke fail", cause);
     }
 
     private Object createGeneratedProxy(String service, Class<?> iface) {

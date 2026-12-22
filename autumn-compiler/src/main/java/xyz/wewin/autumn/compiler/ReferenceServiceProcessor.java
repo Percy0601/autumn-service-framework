@@ -175,10 +175,16 @@ public class ReferenceServiceProcessor extends AbstractProcessor {
             method.setName(ee.getSimpleName().toString());
             method.setReturnType(ee.getReturnType().toString());
             List<String> params = new ArrayList<>();
+            List<String> rawParams = new ArrayList<>();
             for (VariableElement ve : ee.getParameters()) {
-                params.add(ve.asType().toString());
+                TypeMirror paramType = ve.asType();
+                params.add(paramType.toString());
+                // Class 字面量不能带泛型参数，擦除后使用（如 java.util.List<java.lang.Integer> -> java.util.List）
+                rawParams.add(processingEnv.getTypeUtils().erasure(paramType).toString());
             }
             method.setParamTypes(params);
+            method.setRawParamTypes(rawParams);
+            method.setExceptions(ee.getThrownTypes().stream().map(TypeMirror::toString).toList());
             methodElements.add(method);
         }
         return methodElements;

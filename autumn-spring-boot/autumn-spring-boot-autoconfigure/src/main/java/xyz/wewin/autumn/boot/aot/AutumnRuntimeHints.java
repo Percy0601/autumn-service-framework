@@ -44,6 +44,11 @@ public class AutumnRuntimeHints implements RuntimeHintsRegistrar {
                 TypeReference.of("xyz.wewin.autumn.api.Registry"), CONSTRUCTORS);
         hints.reflection().registerType(
                 TypeReference.of("xyz.wewin.autumn.api.Discovery"), CONSTRUCTORS);
+        // AutumnFilter SPI: descriptor matched by META-INF/services/.* pattern above;
+        // provider constructors are registered automatically by GraalVM ServiceLoader support
+        // (or expose filters as Spring beans, which needs no reflection at all)
+        hints.reflection().registerType(
+                TypeReference.of("xyz.wewin.autumn.api.extension.AutumnFilter"), CONSTRUCTORS);
 
         // runtime fallback path: Class.forName(outer + "$Processor") / "$Client" + getConstructor
         hints.reflection().registerType(
