@@ -45,4 +45,19 @@
             </dependency>
         </dependencies>
     </dependencyManagement>
+
+    <build>
+        <plugins>
+            <!-- samples 只用于本地示例，不发布到 Maven Central。
+                 central-publishing-maven-plugin 不识别 maven.deploy.skip，必须显式 skipPublishing，
+                 否则无签名/无 sources/javadoc 的示例产物会进 bundle 导致整次发布校验失败。 -->
+            <plugin>
+                <groupId>org.sonatype.central</groupId>
+                <artifactId>central-publishing-maven-plugin</artifactId>
+                <configuration>
+                    <skipPublishing>true</skipPublishing>
+                </configuration>
+            </plugin>
+        </plugins>
+    </build>
 </project>
