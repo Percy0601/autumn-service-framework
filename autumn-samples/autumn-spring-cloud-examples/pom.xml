@@ -24,7 +24,7 @@
 
     <properties>
         <!-- Spring Cloud 2026.0.x（Paddington）与 Spring Boot 4.2.x / Spring Framework 7.1 对齐 -->
-        <spring-cloud.version>2026.0.0</spring-cloud.version>
+        <spring-cloud.version>2026.0.1</spring-cloud.version>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <project.reporting.outputEncoding>UTF-8</project.reporting.outputEncoding>
     </properties>
