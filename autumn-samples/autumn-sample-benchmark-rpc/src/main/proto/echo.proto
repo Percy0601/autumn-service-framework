@@ -1,0 +1,17 @@
+syntax = "proto3";
+
+option java_package = "xyz.wewin.autumn.sample.bench.grpc";
+option java_multiple_files = true;
+
+message EchoRequest {
+  string msg = 1;
+}
+
+message EchoResponse {
+  string msg = 1;
+}
+
+// 与 autumn-sample-api 的 thrift SomeService.echo(String) 同场景：echo("hello") 字符串回显
+service Echo {
+  rpc echo (EchoRequest) returns (EchoResponse);
+}

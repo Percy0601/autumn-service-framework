@@ -13,6 +13,7 @@
         <module>autumn-sample-boot-consumer</module>
         <module>autumn-sample-boot-provider</module>
         <module>autumn-sample-benchmarker</module>
+        <module>autumn-sample-benchmark-rpc</module>
         <module>autumn-spring-cloud-examples</module>
     </modules>
     <modelVersion>4.0.0</modelVersion>

@@ -631,6 +631,65 @@ autumn.tracing.enabled=true
 > 置 `false`（或不引 metrics starter）。用例见 `AutumnMetricsFilterTest`、`AutumnMetricsAutoConfigTest`、
 > `AutumnTracingFilterTest`、`AutumnTracingAutoConfigTest`。
 
+#### 4.7.3 治理边界：不内置限流、熔断、重试
+
+框架定位是**进程内 RPC 内核 + 路由 / 隐式传参 / Filter 扩展点**，限流、熔断、重试一律不内置：
+
+- **为什么不做**：这些能力属于网关 / 治理层的职责，APISIX、Spring Cloud Gateway 等已经提供成熟实现；
+  做进框架内核会引入大量状态机、配置与维护成本，破坏“轻量、native 友好”的定位。
+- **边界要清楚**：网关（APISIX / Spring Cloud Gateway）只覆盖**南北向**流量（外部 → 服务），
+  **服务之间的直连 RPC 不经过网关，网关的限流 / 熔断 / 重试对这部分不起作用**。
+  内部调用需要自行兜底：消费端超时（`autumn.consumer.socket-timeout` / `pool-timeout`）+
+  实例隔离 + 业务降级，或者用 Filter 在消费端做最小保护。
+- **重试**：在 Filter 里多次调用 `next.invoke(invocation)` 等价于重试，框架不默认启用（非幂等方法不要重试）。
+
+下面给出消费端**并发保护**的最小 Filter 示例：限制同时进行的调用数，超限快速失败（抛异常由业务降级），
+用于保护慢依赖、避免消费端线程/连接被拖垮。**这是兜底示例，不是治理产品**，生产级限流请优先在网关或独立的治理组件做：
+
+```java
+package com.example.demo.filter;
+
+import java.util.concurrent.Semaphore;
+import org.apache.thrift.TApplicationException;
+import org.apache.thrift.TException;
+import org.springframework.stereotype.Component;
+import xyz.wewin.autumn.api.extension.Activate;
+import xyz.wewin.autumn.api.extension.AutumnFilter;
+import xyz.wewin.autumn.api.extension.AutumnFilterChain;
+import xyz.wewin.autumn.api.extension.AutumnInvocation;
+import xyz.wewin.autumn.api.extension.AutumnInvoker;
+
+/** 消费端最小并发保护：最多 64 个在途调用，超限快速失败（不排队）。 */
+@Component
+@Activate(group = AutumnFilterChain.CONSUMER, order = -200)
+public class ConcurrencyGuardFilter implements AutumnFilter {
+
+    private static final int MAX_IN_FLIGHT = 64;
+    private final Semaphore permits = new Semaphore(MAX_IN_FLIGHT);
+
+    @Override
+    public String name() {
+        return "concurrency-guard";
+    }
+
+    @Override
+    public Object invoke(AutumnInvoker next, AutumnInvocation invocation) throws TException {
+        if (!permits.tryAcquire()) {
+            throw new TApplicationException(TApplicationException.INTERNAL_ERROR,
+                    "too many in-flight calls: " + invocation.getService() + "#" + invocation.getMethodName());
+        }
+        try {
+            return next.invoke(invocation);
+        } finally {
+            permits.release();
+        }
+    }
+}
+```
+
+> 过滤器实例跨线程复用，`Semaphore` 本身线程安全；若只需对某个服务或方法生效，按 `invocation.getService()` / `getMethodName()` 过滤即可。
+> 熔断器状态机、滑动窗口统计等更重的逻辑同理可以写进 Filter（或单独做成 SPI jar），但框架自身不提供实现，也不默认启用。
+
 ### 4.8 动态泛化调用（Generic Thrift，无需 stub）
 
 泛化调用用于**网关 / 中台 / 运维工具**：不依赖 thrift 编译器生成的 `Xxx.Client` 与接口类，运行时把 IDL
@@ -786,8 +845,8 @@ Spring Boot 场景：`autumn.*` 前缀配置由 `AutumnProperties` 绑定，`Aut
 | --- | --- | --- | --- |
 | `provider.enabled` | `autumn.provider.enabled` | `true` | 是否启动 Thrift 服务端 |
 | `provider.port` | `autumn.provider.port` | `30880` | 服务端监听端口 |
-| `provider.min-threads` | `autumn.provider.min-threads` | `0` | Worker 线程池最小线程数 |
-| `provider.max-threads` | `autumn.provider.max-threads` | `1` | Worker 线程池最大线程数 |
+| `provider.min-threads` | `autumn.provider.min-threads` | `8` | Worker 线程池最小线程数（`ThreadPoolExecutor` 核心线程数） |
+| `provider.max-threads` | `autumn.provider.max-threads` | `32` | Worker 线程池最大线程数；高并发 / 长耗时业务按实测调大 |
 | `provider.worker-keep-alive-time` | `autumn.provider.worker-keep-alive-time` | `60` | 工作线程空闲保活（秒） |
 | `provider.thread-queue-size` | `autumn.provider.thread-queue-size` | `10` | 工作队列容量 |
 | `provider.timeout` | `autumn.provider.timeout` | `3` | 服务处理超时（秒） |
@@ -867,7 +926,8 @@ autumn.multicast.ip=224.0.0.1
 autumn.multicast.port=5555
 autumn.provider.enabled=true
 autumn.provider.port=30880
-autumn.provider.max-threads=8
+autumn.provider.min-threads=8
+autumn.provider.max-threads=32
 autumn.provider.thread-queue-size=64
 autumn.provider.timeout=3
 ```
@@ -1122,10 +1182,34 @@ SPI 文件来自 `META-INF/services`，删除或变更后**必须 `mvn clean`** 
 
 副本在进程退出时自动删除；被强杀留下的副本会在下次启动时清理。请勿再直接 `java -jar target/*.jar`。
 
+**Q9：压测或高并发下出现失败、吞吐上不去或延迟变高？**
+
+先看 Provider 的 Worker 线程池：`provider.min-threads` 默认 `8`、`provider.max-threads` 默认 `32`、
+`provider.thread-queue-size` 默认 `10`，即 `ThreadPoolExecutor(8, 32, 60s, LinkedBlockingQueue(10))`，
+队列满后新请求会被拒绝。并发超过 32 或方法耗时较长（如慢 SQL、下游调用）时按实测调大：
+
+```properties
+autumn.provider.min-threads=16
+autumn.provider.max-threads=128
+autumn.provider.thread-queue-size=64
+```
+
+历史上 `provider.max-threads` 默认值是 `1`（实际串行处理），32 并发下约 44% 失败（见 [BENCHMARK.md](BENCHMARK.md)），
+当前版本默认值已调整为 `32`，32 并发可 100% 成功；更高并发仍应按压测结果配置。
+
 ## 12. 当前状态
 
-`1.0.0-RELEASE` 已发布至 Maven Central。Spring Boot Starter 与原生 Java API、JSR-269 编译期代码生成、ConcurrentBag 连接池、控制面 API、四种注册后端（multicast / consul / nacos / direct）、泳道路由与 GraalVM Native Image 示例均已可用。
+`1.1.0-RELEASE` 已发布至 Maven Central；`main` 当前为 `1.2.0-SNAPSHOT` 开发线（1.2.x 不急于发布，按需再打 tag）。
+Spring Boot Starter 与原生 Java API、JSR-269 编译期代码生成（含 AOT RuntimeHints）、ConcurrentBag 连接池、控制面 API、
+四种注册后端（multicast / consul / nacos / direct）、隐式传参、泳道路由、动态泛化调用（无 stub，见 [4.8](#48-动态泛化调用generic-thrift无需-stub)）
+与 GraalVM Native Image 示例均已可用。
 
-过滤器链（`AutumnFilter`，SPI / Spring Bean / 编程式注册）已接入消费端与服务端生成代码及 Spring 回退路径。
+过滤器链（`AutumnFilter`，SPI / Spring Bean / 编程式注册）已接入消费端与服务端生成代码及 Spring 回退路径，自定义示例见 [4.7.1](#471-自定义-filter-完整示例)。
 
-后续方向：熔断降级、控制面治理工具（服务列表 / 上下线 / 路由）、native 构建 CI、JPMS 完善。
+可观测性为可选能力、默认关闭、非强推特性：`autumn-metrics-spring-boot-starter`（Micrometer，`autumn.metrics.enabled=true`）
+与 `autumn-tracing-spring-boot-starter`（OpenTelemetry，`autumn.tracing.enabled=true`）各自独立，
+`autumn-spring-boot-autoconfigure` 不依赖 Micrometer / OpenTelemetry，见 [4.7.2](#472-可观测性过滤器可选能力默认关闭非强推特性)。
+
+治理边界：框架不内置限流 / 熔断 / 重试（交给网关或消费端 Filter 兜底），见 [4.7.3](#473-治理边界不内置限流熔断重试)。
+
+后续方向：控制面治理工具（服务列表 / 上下线 / 路由）、与其他 RPC 框架的同场景横评（见 [BENCHMARK.md](BENCHMARK.md)）、native 构建 CI、JPMS 完善。

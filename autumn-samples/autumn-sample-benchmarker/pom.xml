@@ -13,7 +13,7 @@
     <packaging>jar</packaging>
 
     <name>autumn-sample-benchmarker</name>
-    <description>thrift vs http 协议对比压测工具（benchmarker）</description>
+    <description>thrift vs http / dubbo / grpc 协议对比压测工具（benchmarker）</description>
 
     <properties>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
@@ -31,6 +31,12 @@
             <groupId>org.apache.thrift</groupId>
             <artifactId>libthrift</artifactId>
             <version>${thrift.verion}</version>
+        </dependency>
+        <!-- dubbo / grpc 的 Echo 服务端与客户端依赖，用于同场景横评 -->
+        <dependency>
+            <groupId>xyz.we-win.autumn</groupId>
+            <artifactId>autumn-sample-benchmark-rpc</artifactId>
+            <version>${project.version}</version>
         </dependency>
     </dependencies>
 
