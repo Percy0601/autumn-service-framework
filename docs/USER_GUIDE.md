@@ -1,6 +1,6 @@
 # Autumn Framework 使用说明文档
 
-> 稳定版：1.1.0-RELEASE（已发布至 Maven Central）｜ 适用 JDK 25+ ｜ 更新日期：2026-12-22
+> 稳定版：1.1.0-RELEASE（已发布至 Maven Central）｜ 适用 JDK 25+ ｜ 更新日期：2026-12-23
 
 本手册覆盖 Autumn Framework（秋实框架）的接入、运行机制与全部配置项，包含：
 
@@ -459,6 +459,272 @@ public interface AutumnFilter {
   零反射；SPI descriptor 由 Spring AOT 资源提示 `META-INF/services/.*` 收录，或直接把过滤器声明为 Spring Bean
   （最推荐，零反射元数据）。示例见 `ProviderFilterSampleTest`、`ConsumerFilterSampleTest`。
 
+#### 4.7.1 自定义 Filter 完整示例
+
+方式一（推荐）：声明成 Spring Bean，`AutumnBeanPostProcessor` 在 Bean 初始化后自动调用
+`AutumnFilterChain.register(filter)`，无需任何 SPI 文件，也不产生反射元数据（native-image 最省心）：
+
+```java
+package com.example.demo.filter;
+
+import org.apache.thrift.TApplicationException;
+import org.apache.thrift.TException;
+import org.springframework.stereotype.Component;
+import xyz.wewin.autumn.api.extension.Activate;
+import xyz.wewin.autumn.api.extension.AutumnFilter;
+import xyz.wewin.autumn.api.extension.AutumnFilterChain;
+import xyz.wewin.autumn.api.extension.AutumnInvocation;
+import xyz.wewin.autumn.api.extension.AutumnInvoker;
+
+/** 服务端鉴权：校验隐式参数 token，校验通过后注入 auth-user 供业务读取。 */
+@Component
+@Activate(group = AutumnFilterChain.PROVIDER, order = -100)
+public class AuthFilter implements AutumnFilter {
+
+    @Override
+    public String name() {
+        return "auth";
+    }
+
+    @Override
+    public Object invoke(AutumnInvoker next, AutumnInvocation invocation) throws TException {
+        if (!"secret".equals(invocation.getAttachment("token"))) {
+            // 不调用 next.invoke 即短路；抛 TException 会作为服务端应用异常返回调用方
+            throw new TApplicationException(TApplicationException.INTERNAL_ERROR, "missing or invalid token");
+        }
+        invocation.setAttachment("auth-user", "percy"); // 服务端同步回 AttachmentContext，业务可直接 get
+        return next.invoke(invocation);
+    }
+}
+```
+
+消费端统计耗时、改写参数或返回值的写法：
+
+```java
+@Slf4j
+@Component
+@Activate(group = AutumnFilterChain.CONSUMER, order = 100)
+public class CostFilter implements AutumnFilter {
+
+    @Override
+    public Object invoke(AutumnInvoker next, AutumnInvocation invocation) throws TException {
+        long start = System.nanoTime();
+        try {
+            Object result = next.invoke(invocation);
+            // 需要时原地改参数：invocation.setArgument(0, ...)，或整体替换 invocation.setArguments(...)
+            return result;
+        } finally {
+            long costMs = (System.nanoTime() - start) / 1_000_000;
+            log.info("rpc {}#{} cost {}ms", invocation.getService(), invocation.getMethodName(), costMs);
+        }
+    }
+}
+```
+
+方式二：SPI（不改业务启动类，第三方 jar 放进 classpath 即生效）。在
+`src/main/resources/META-INF/services/xyz.wewin.autumn.api.extension.AutumnFilter` 中写实现类全限定名：
+
+```text
+com.example.demo.filter.AuthFilter
+```
+
+> 同一个实现类同时存在 SPI 与 Spring Bean 注册时，以编程式/Bean 注册的实例为准（SPI 候选被覆盖）；
+> 删除或修改 SPI 文件后需 `mvn clean` 再构建（见 [Q6](#11-常见问题)）。
+
+方式三：编程式注册（测试或运行期动态调整）：
+
+```java
+AutumnFilterChain.register(new AuthFilter());                        // 作用侧与顺序取自 @Activate
+AutumnFilterChain.register(AutumnFilterChain.CONSUMER, filter, -10); // 显式指定作用侧与顺序
+AutumnFilterChain.reset();                                           // 清空注册与链缓存（测试隔离/热重置）
+```
+
+使用要点：
+
+- **顺序**：`@Activate(order)` 越小越靠外层、越先执行；同 order 按类全限定名升序，保证顺序确定。
+  链按 `side + service` 懒构建并缓存，`register` / `reset` 会自动失效缓存。
+- **短路与失败**：不调用 `next.invoke` 直接 `return` 即短路（可做本地缓存/降级返回）；抛出
+  `TException` 或运行时异常即失败。调用多次 `next.invoke` 等价于重试（见 [7. 连接池与调用模型](#7-连接池与调用模型)）。
+- **上下文**：消费端进入链时复制 `AttachmentContext.snapshot()`，过滤器改写后的隐式参数由生成代理以显式
+  attachment 出站；服务端过滤器改写后的隐式参数在业务实现执行前同步回 `AttachmentContext`，业务代码与
+  下游 RPC 都能读到。请求结束由 `AttachableProcessor` 清理，不会串线程。
+- **线程安全**：过滤器实例会被链缓存并跨线程复用，实现必须无状态/线程安全（不要用实例字段保存请求数据）。
+- **参考实现**：`autumn-sample-boot-provider` 的 `ProviderSampleFilter`（改写入参 + 写入隐式参数）与
+  `autumn-sample-boot-consumer` 的 `ConsumerSampleFilter`（改写隐式参数 + 统计耗时），
+  对应测试 `ProviderFilterSampleTest`、`ConsumerFilterSampleTest`、`AutumnFilterChainTest`。
+
+#### 4.7.2 内置可观测性过滤器（可选，条件装配）
+
+`autumn-spring-boot-autoconfigure` 内置两个观测性 Filter，均为**可选依赖、条件装配**：classpath 没有对应
+API 时自动跳过，不影响框架正常启动；也都等价于普通 `AutumnFilter`，打成 Bean 后由
+`AutumnBeanPostProcessor` 自动进链（native 零反射，无需 SPI 文件）。
+
+**1）Micrometer 指标过滤（`AutumnMetricsFilter`）**
+
+- 生效条件：classpath 存在 `micrometer-core` **且**容器中已有 `MeterRegistry` Bean（Spring Boot 指标自动配置
+  提供，如 `SimpleMeterRegistry` / Prometheus）；开关 `autumn.metrics.enabled=false` 可关闭。
+- 位置：消费端 + 服务端链最外层（`order = Integer.MIN_VALUE`），统计包含业务与其它 Filter 的完整耗时。
+- 指标：`autumn.rpc.duration`（`Timer`，含 count / sum / max），低基数标签：
+
+  | 标签 | 取值 |
+  | --- | --- |
+  | `side` | `consumer` / `provider` |
+  | `service` | Thrift 接口全限定名，如 `com.x.SomeService$Iface` |
+  | `method` | 方法名 |
+  | `outcome` | `success` / `application_error`（`TApplicationException`） / `transport_error`（`TTransportException`） / `service_error`（其它 `TException`，含 IDL 声明异常） / `error`（运行时异常） |
+
+- 使用：只需引入 micrometer 依赖（可选引入 registry 暴露端点，如 `micrometer-registry-prometheus` + Actuator），
+  框架自动记录，无需写代码：
+
+  ```xml
+  <dependency>
+      <groupId>io.micrometer</groupId>
+      <artifactId>micrometer-core</artifactId>
+  </dependency>
+  ```
+
+**2）OpenTelemetry 追踪过滤（`AutumnTracingFilter`，参考实现）**
+
+- 生效条件：classpath 存在 `opentelemetry-api`；开关 `autumn.tracing.enabled=false` 可关闭。
+  容器中有 `OpenTelemetry` Bean（如 OpenTelemetry Spring Boot starter）时使用该 Bean，否则退回
+  `GlobalOpenTelemetry.get()`（javaagent / 全局 SDK 模式）；两者都没有时 tracer 为 noop，过滤器为空操作。
+- 行为（`order = Integer.MIN_VALUE + 1`，位于指标过滤器内侧）：
+  - 消费端：以当前 `Context.current()` 为父创建 `SpanKind.CLIENT` span，把 W3C `traceparent` / `tracestate`
+    注入 invocation attachments 随 field-0 出站；
+  - 服务端：从 invocation attachments 提取 `traceparent` 恢复上游上下文，创建 `SpanKind.SERVER` span 并设为
+    当前上下文后执行 `next.invoke`，业务内的下游 RPC 自动继承同一链路；
+  - 同时把当前 span 的 `traceId` / `spanId` 写入 attachments（与日志关联字段约定一致，避免
+    `AttachableBinaryProtocol` 在缺失时退回随机 UUID）；
+  - span 名 `{service}/{method}`，属性 `rpc.system=thrift`、`rpc.service`、`rpc.method`；
+    抛出异常时 `recordException` 并标记 `ERROR`，`finally` 结束 span 并恢复上下文。
+- 使用：
+
+  ```xml
+  <dependency>
+      <groupId>io.opentelemetry</groupId>
+      <artifactId>opentelemetry-api</artifactId>
+  </dependency>
+  ```
+
+- 自行接入 OTel SDK / Exporter（或使用 OTel Spring Boot starter 提供 `OpenTelemetry` Bean）即可在
+  Jaeger / Tempo / OTLP 后端看到跨服务链路；`traceparent` 也可以被上游网关直接写入隐式参数透传进来。
+
+> 两个过滤器都可在业务侧自定义替换：若要改指标名/标签或接入其它监控，注册自己的 `AutumnFilter` 并把
+> 对应开关置 `false` 即可。用例见 `AutumnMetricsFilterTest`、`AutumnTracingFilterTest`、
+> `AutumnObservabilityAutoConfigTest`。
+
+### 4.8 动态泛化调用（Generic Thrift，无需 stub）
+
+泛化调用用于**网关 / 中台 / 运维工具**：不依赖 thrift 编译器生成的 `Xxx.Client` 与接口类，运行时把 IDL
+文本解析成 `ServiceSpec` 描述树，按 field id 直接读写 `TProtocol` 完成一次真实 Thrift 调用。
+模块 `autumn-protocol-extension`（包 `xyz.wewin.autumn.protocol.generic`）只依赖 `libthrift` + `slf4j`，
+不依赖 Spring 和 JSON 库；IDL 可热加载，新服务上线无需重新编译或重启网关。
+
+#### 核心类型
+
+| 类型 | 职责 |
+| --- | --- |
+| `IdlParser` | 递归下降解析 Thrift IDL 子集，产出 `ServiceSpec` |
+| `ServiceRegistry` | 线程安全的描述符注册表，`registerIdl(idl)` 热加载/按服务名替换 |
+| `ServiceSpec` / `MethodSpec` / `TypeSpec` / `ThriftType` | 运行时类型描述树（基本类型、struct/union/exception/enum、list/set/map/binary） |
+| `ThriftCodec` | 无反射编解码：按 field id 写 args、读 result，未知字段自动 skip，类型不符显式报错 |
+| `GenericThriftClient` | 任意 `TProtocol` 上的 send/recv，seqid 递增 |
+| `GenericThriftInvoker` | 网关门面：建立连接（framed binary / multiplexed / field-0 attachment / 超时）+ 同步/异步调用 |
+| `GenericRequest` / `GenericResponse` | JSON 友好的出入参，`asMap()` 可直接序列化为 HTTP 响应 |
+
+#### 快速开始
+
+```java
+import java.util.Map;
+import xyz.wewin.autumn.protocol.generic.GenericRequest;
+import xyz.wewin.autumn.protocol.generic.GenericResponse;
+import xyz.wewin.autumn.protocol.generic.GenericThriftInvoker;
+import xyz.wewin.autumn.protocol.generic.ServiceRegistry;
+
+String idl = """
+        struct User { 1: i64 id, 2: string name }
+        exception NotFound { 1: string message }
+        service HelloWorldService {
+            string sayHello(1: string username),
+            User returnModel(1: string name) throws (1: NotFound ex),
+        }
+        """;
+
+ServiceRegistry registry = new ServiceRegistry();
+registry.registerIdl(idl);                 // 运行期注册/热替换，无需 thrift 编译器
+GenericThriftInvoker invoker = new GenericThriftInvoker(registry);
+
+GenericRequest req = GenericRequest.of("127.0.0.1", 30880, "HelloWorldService", "sayHello")
+        .setArguments(Map.of("username", "tom"))   // 参数按字段名传；也可 List/数组按声明顺序，无参传 null
+        .attachment("tenant", "acme")              // 走 field-0 attachment，不依赖 ThreadLocal
+        .setMultiplexed(true)
+        .setMultiplexedName("com.example.SomeService$Iface"); // 调 autumn 导出的服务时填接口二进制名
+
+GenericResponse resp = invoker.invoke(req);
+if (resp.isSuccess()) {
+    Object data = resp.getValue();        // struct 为 Map<String,Object>；list/set 为 List；binary 为 byte[]
+} else {
+    String type = resp.getErrorType();    // BAD_REQUEST / APPLICATION / SERVICE / TRANSPORT
+    String msg = resp.getErrorMessage();
+    Object error = resp.getErrorValue();  // SERVICE 时为声明异常的结构（Map）
+}
+Map<String, Object> json = resp.asMap();  // {success, costMillis, data} 或 {success, costMillis, errorType, message, error}
+```
+
+#### 参数与返回约定
+
+- **入参**：`setArguments` 支持三种形态——`Map<String,Object>`（按 IDL 字段名）、`List`/`Object[]`（按声明顺序）、
+  `null`（无参方法）。字段值自动做 JSON 友好类型转换（`Number`/字符串 → 目标数值，`byte[]`/`ByteBuffer` → binary）。
+  IDL 中显式 `required` 的字段/参数缺失会在本地直接抛 `IllegalArgumentException`（响应类型 `BAD_REQUEST`）。
+- **出参**：基本类型装箱值；`string` 为 `String`；`binary` 为 `byte[]`；`enum` 为 `int`；
+  `struct`/`exception` 为 `Map<String,Object>`（按字段名）；`list`/`set` 均为 `List`；`map` 为 `LinkedHashMap`。
+- **错误分类**（`GenericResponse` 常量）：
+
+  | errorType | 含义 | 来源 |
+  | --- | --- | --- |
+  | `BAD_REQUEST` | 本地校验失败：端口非法、参数/描述符不匹配、方法名不在描述符中 | `IllegalArgumentException` |
+  | `APPLICATION` | 服务端返回 `TApplicationException`（未知方法、协议错误、seqid 错位） | `TApplicationException` |
+  | `SERVICE` | 服务端声明的业务异常（IDL `throws`），`errorValue` 为异常结构 Map | `ThriftServiceException` |
+  | `TRANSPORT` | 建连失败、读超时、连接中断等 IO 错误 | 其它 `Exception` |
+
+  网关可按类型映射 HTTP 状态（如 `BAD_REQUEST→400`、`APPLICATION→502`、`TRANSPORT→503`、`SERVICE→200/业务码`）。
+
+#### 连接与调用选项（`GenericRequest`）
+
+| 方法 | 默认值 | 说明 |
+| --- | --- | --- |
+| `setConnectTimeout(ms)` / `setSocketTimeout(ms)` | `2000` / `5000` | 建连与读响应超时 |
+| `setFramed(boolean)` | `true` | 是否使用 `TFramedTransport`；对端是裸 `TSocket` 时关闭 |
+| `setMultiplexed(boolean)` / `setMultiplexedName(name)` | `false` / 描述符服务名 | 走 `TMultiplexedProtocol`；**调 Autumn 导出的服务必须打开并传接口名**（如 `com.x.SomeService$Iface`） |
+| `attachment(k, v)` / `setAttachments(map)` | 空 | 透传 field-0 隐式参数（泳道 `traffic`、标签 `label.*` 同样生效） |
+| `setAttachmentsEnabled(boolean)` | `true` | 直连极旧服务端、必须发纯 `TBinaryProtocol` 时关闭 |
+| `setDescriptor(ServiceSpec)` | `null` | 跳过注册表，直接用本次请求携带的描述符 |
+
+#### 异步与 WebFlux 网关
+
+`GenericThriftInvoker` 内部是阻塞 socket IO，**不能跑在事件循环线程上**，需切到 boundedElastic 或自建线程池：
+
+```java
+CompletableFuture<GenericResponse> future =
+        invoker.invokeAsync(req, Executors.newVirtualThreadPerTaskExecutor());
+// WebFlux：Mono.fromFuture(invoker.invokeAsync(req, boundedElasticExecutor))
+```
+
+#### IDL 子集与 v1 限制
+
+- **支持**：`struct` / `union` / `exception` / `enum` / `service`；基本类型 `bool` `byte`/`i8` `i16` `i32` `i64`
+  `double` `string` `binary`；容器 `list<T>` `set<T>` `map<K,V>`；显式 field id（缺省按声明序号 1..n）；
+  `required` / `optional`；`oneway` / `void` / `throws`；`#`、`//`、`/* */` 注释。
+- **不支持/忽略**：`namespace`、`include`、`const`、`typedef`、`senum`；`service A extends B` 只解析自身方法，
+  不合并父服务方法；类型必须**先定义后使用**（无前向引用）；`union` 按 struct 处理（不做互斥校验）。
+- **运行模型限制（v1）**：`invoke()` 每次新建并关闭 TCP 连接（无连接池）；仅支持 binary 协议
+  （`TBinaryProtocol` / `AttachableBinaryProtocol`），未支持 compact / JSON protocol；无鉴权、重试、熔断、
+  限流、metrics；描述符无版本管理。网关高并发场景需接入连接池或等后续版本。
+- 适用前提：对端 Thrift 服务端需支持 framed + binary + multiplexed（即本框架 `TThreadedSelectorServer`
+  + `TFramedTransport` + `AttachableBinaryProtocol` 或标准 `TMultiplexedProtocol`）。
+- 自动化用例：`GenericInvocationTest`（含真实 TCP 往返、嵌套 struct、容器、异常、oneway、attachment、
+  multiplexed、IDL 热注册、异步门面）、`IdlParserTest`、`ThriftCodecTest`。
+
 ## 5. 配置文档
 
 ### 5.1 配置来源与加载优先级
@@ -492,6 +758,8 @@ Spring Boot 场景：`autumn.*` 前缀配置由 `AutumnProperties` 绑定，`Aut
 | `application.traffic-parameter` | `autumn.traffic-parameter` | `traffic,X-Traffic` | 承载泳道的隐式参数名（逗号分隔，按优先级） |
 | `application.traffic-fallback` | `autumn.traffic-fallback` | `true` | 同泳道无实例时是否回退基线泳道 `main` |
 | `application.labels.<key>` | `autumn.labels.<key>` | 空 | 注册时附加的实例标签，供 `label.<key>` 隐式参数筛选 |
+| — | `autumn.metrics.enabled` | `true` | 是否装配 Micrometer 指标过滤器（需 classpath 有 `micrometer-core` 且容器有 `MeterRegistry` Bean） |
+| — | `autumn.tracing.enabled` | `true` | 是否装配 OpenTelemetry 追踪过滤器（需 classpath 有 `opentelemetry-api`） |
 | `registry.discovery-interval` | `autumn.discovery-interval` | `5000` | 发现轮询间隔（毫秒，consul/nacos 后端） |
 
 #### Provider 级（原生前缀 `provider.*`，Spring Boot 前缀 `autumn.provider.*`）
