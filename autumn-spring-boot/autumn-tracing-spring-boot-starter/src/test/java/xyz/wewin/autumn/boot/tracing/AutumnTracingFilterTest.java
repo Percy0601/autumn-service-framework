@@ -1,4 +1,4 @@
-package xyz.wewin.autumn.boot.observability;
+package xyz.wewin.autumn.boot.tracing;
 
 import java.util.Collection;
 import java.util.List;

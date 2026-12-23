@@ -553,17 +553,36 @@ AutumnFilterChain.reset();                                           // 清空�
   `autumn-sample-boot-consumer` 的 `ConsumerSampleFilter`（改写隐式参数 + 统计耗时），
   对应测试 `ProviderFilterSampleTest`、`ConsumerFilterSampleTest`、`AutumnFilterChainTest`。
 
-#### 4.7.2 内置可观测性过滤器（可选，条件装配）
+#### 4.7.2 可观测性过滤器（可选能力，默认关闭，非强推特性）
 
-`autumn-spring-boot-autoconfigure` 内置两个观测性 Filter，均为**可选依赖、条件装配**：classpath 没有对应
-API 时自动跳过，不影响框架正常启动；也都等价于普通 `AutumnFilter`，打成 Bean 后由
-`AutumnBeanPostProcessor` 自动进链（native 零反射，无需 SPI 文件）。
+**定位**：Dubbo、Spring Cloud 都有度量能力，本框架同样具备（补齐短板、不缺席），但**不作为强推或推荐特性**：
+想用的人自行引入并显式打开，不用则无需任何配置，也不影响框架本身。
 
-**1）Micrometer 指标过滤（`AutumnMetricsFilter`）**
+框架的可观测性全部做成普通 `AutumnFilter`（Spring Bean 形式，由 `AutumnBeanPostProcessor` 自动进链，
+native 零反射、无需 SPI），且遵循同一个原则：**有依赖不等于启用**，都必须显式配置开关才会生效；
+`autumn-spring-boot-autoconfigure` 本身不依赖 Micrometer / OpenTelemetry，两项能力各自拆成独立 starter，
+按需引入：
 
-- 生效条件：classpath 存在 `micrometer-core` **且**容器中已有 `MeterRegistry` Bean（Spring Boot 指标自动配置
-  提供，如 `SimpleMeterRegistry` / Prometheus）；开关 `autumn.metrics.enabled=false` 可关闭。
-- 位置：消费端 + 服务端链最外层（`order = Integer.MIN_VALUE`），统计包含业务与其它 Filter 的完整耗时。
+**1）Micrometer 指标（独立 starter `autumn-metrics-spring-boot-starter`）**
+
+```xml
+    <dependency>
+        <groupId>xyz.we-win.autumn</groupId>
+        <artifactId>autumn-metrics-spring-boot-starter</artifactId>
+    </dependency>
+```
+
+```properties
+# 必须显式打开；不配置不启用（默认 false）
+autumn.metrics.enabled=true
+```
+
+- 该 starter 自带 `spring-boot-micrometer-metrics`（含 `micrometer-core` 与 Boot 指标自动配置，
+  负责提供 `MeterRegistry` Bean），只作用于引入它的应用，不进入 `autumn-spring-boot-starter`。
+- 装配条件（缺一不可）：classpath 存在 `MeterRegistry`；容器中存在 `MeterRegistry` Bean；
+  `autumn.metrics.enabled=true`（`@ConditionalOnClass` + `@ConditionalOnBean` +
+  `@ConditionalOnProperty(havingValue = "true")`）。
+- 位置：消费端 + 服务端链最外层（`order = Integer.MIN_VALUE`），统计完整耗时。
 - 指标：`autumn.rpc.duration`（`Timer`，含 count / sum / max），低基数标签：
 
   | 标签 | 取值 |
@@ -573,22 +592,30 @@ API 时自动跳过，不影响框架正常启动；也都等价于普通 `Autum
   | `method` | 方法名 |
   | `outcome` | `success` / `application_error`（`TApplicationException`） / `transport_error`（`TTransportException`） / `service_error`（其它 `TException`，含 IDL 声明异常） / `error`（运行时异常） |
 
-- 使用：只需引入 micrometer 依赖（可选引入 registry 暴露端点，如 `micrometer-registry-prometheus` + Actuator），
-  框架自动记录，无需写代码：
+- 需要暴露端点时再加 `micrometer-registry-prometheus` + Actuator（Prometheus 指标名形如
+  `autumn_rpc_duration_seconds_*`）。
 
-  ```xml
-  <dependency>
-      <groupId>io.micrometer</groupId>
-      <artifactId>micrometer-core</artifactId>
-  </dependency>
-  ```
+**2）OpenTelemetry 追踪（独立 starter `autumn-tracing-spring-boot-starter`，参考实现）**
 
-**2）OpenTelemetry 追踪过滤（`AutumnTracingFilter`，参考实现）**
+```xml
+    <dependency>
+        <groupId>xyz.we-win.autumn</groupId>
+        <artifactId>autumn-tracing-spring-boot-starter</artifactId>
+    </dependency>
+```
 
-- 生效条件：classpath 存在 `opentelemetry-api`；开关 `autumn.tracing.enabled=false` 可关闭。
-  容器中有 `OpenTelemetry` Bean（如 OpenTelemetry Spring Boot starter）时使用该 Bean，否则退回
-  `GlobalOpenTelemetry.get()`（javaagent / 全局 SDK 模式）；两者都没有时 tracer 为 noop，过滤器为空操作。
-- 行为（`order = Integer.MIN_VALUE + 1`，位于指标过滤器内侧）：
+```properties
+# 必须显式打开；不配置不启用（默认 false）
+autumn.tracing.enabled=true
+```
+
+- 该 starter 自带 `opentelemetry-api`，只在引入它的应用中生效；框架主 starter 与 autoconfigure 不感知 OTel。
+- 装配条件（缺一不可）：classpath 存在 `OpenTelemetry` 类；
+  `autumn.tracing.enabled=true`（`@ConditionalOnClass` + `@ConditionalOnProperty(havingValue = "true")`）。
+- `OpenTelemetry` 来源：容器中有 `OpenTelemetry` Bean（如 OpenTelemetry Spring Boot starter）时使用该 Bean，
+  否则退回 `GlobalOpenTelemetry.get()`（javaagent / 全局 SDK 模式）；两者都没有时 tracer 为 noop，
+  过滤器为空操作。
+- 行为：
   - 消费端：以当前 `Context.current()` 为父创建 `SpanKind.CLIENT` span，把 W3C `traceparent` / `tracestate`
     注入 invocation attachments 随 field-0 出站；
   - 服务端：从 invocation attachments 提取 `traceparent` 恢复上游上下文，创建 `SpanKind.SERVER` span 并设为
@@ -597,21 +624,12 @@ API 时自动跳过，不影响框架正常启动；也都等价于普通 `Autum
     `AttachableBinaryProtocol` 在缺失时退回随机 UUID）；
   - span 名 `{service}/{method}`，属性 `rpc.system=thrift`、`rpc.service`、`rpc.method`；
     抛出异常时 `recordException` 并标记 `ERROR`，`finally` 结束 span 并恢复上下文。
-- 使用：
-
-  ```xml
-  <dependency>
-      <groupId>io.opentelemetry</groupId>
-      <artifactId>opentelemetry-api</artifactId>
-  </dependency>
-  ```
-
 - 自行接入 OTel SDK / Exporter（或使用 OTel Spring Boot starter 提供 `OpenTelemetry` Bean）即可在
   Jaeger / Tempo / OTLP 后端看到跨服务链路；`traceparent` 也可以被上游网关直接写入隐式参数透传进来。
 
-> 两个过滤器都可在业务侧自定义替换：若要改指标名/标签或接入其它监控，注册自己的 `AutumnFilter` 并把
-> 对应开关置 `false` 即可。用例见 `AutumnMetricsFilterTest`、`AutumnTracingFilterTest`、
-> `AutumnObservabilityAutoConfigTest`。
+> 两个过滤器都可在业务侧替换：改指标名/标签或接入其它监控时，注册自己的 `AutumnFilter` 并把对应开关
+> 置 `false`（或不引 metrics starter）。用例见 `AutumnMetricsFilterTest`、`AutumnMetricsAutoConfigTest`、
+> `AutumnTracingFilterTest`、`AutumnTracingAutoConfigTest`。
 
 ### 4.8 动态泛化调用（Generic Thrift，无需 stub）
 
@@ -758,8 +776,8 @@ Spring Boot 场景：`autumn.*` 前缀配置由 `AutumnProperties` 绑定，`Aut
 | `application.traffic-parameter` | `autumn.traffic-parameter` | `traffic,X-Traffic` | 承载泳道的隐式参数名（逗号分隔，按优先级） |
 | `application.traffic-fallback` | `autumn.traffic-fallback` | `true` | 同泳道无实例时是否回退基线泳道 `main` |
 | `application.labels.<key>` | `autumn.labels.<key>` | 空 | 注册时附加的实例标签，供 `label.<key>` 隐式参数筛选 |
-| — | `autumn.metrics.enabled` | `true` | 是否装配 Micrometer 指标过滤器（需 classpath 有 `micrometer-core` 且容器有 `MeterRegistry` Bean） |
-| — | `autumn.tracing.enabled` | `true` | 是否装配 OpenTelemetry 追踪过滤器（需 classpath 有 `opentelemetry-api`） |
+| — | `autumn.metrics.enabled` | `false` | 是否启用 Micrometer 指标过滤器；仅引入 `autumn-metrics-spring-boot-starter` 且容器有 `MeterRegistry` Bean 时生效，必须显式设为 `true` |
+| — | `autumn.tracing.enabled` | `false` | 是否启用 OpenTelemetry 追踪过滤器；仅引入 `autumn-tracing-spring-boot-starter` 时生效，必须显式设为 `true` |
 | `registry.discovery-interval` | `autumn.discovery-interval` | `5000` | 发现轮询间隔（毫秒，consul/nacos 后端） |
 
 #### Provider 级（原生前缀 `provider.*`，Spring Boot 前缀 `autumn.provider.*`）

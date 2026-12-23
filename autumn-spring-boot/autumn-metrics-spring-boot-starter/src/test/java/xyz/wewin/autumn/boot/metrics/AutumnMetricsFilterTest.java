@@ -1,4 +1,4 @@
-package xyz.wewin.autumn.boot.observability;
+package xyz.wewin.autumn.boot.metrics;
 
 import java.util.Map;
 

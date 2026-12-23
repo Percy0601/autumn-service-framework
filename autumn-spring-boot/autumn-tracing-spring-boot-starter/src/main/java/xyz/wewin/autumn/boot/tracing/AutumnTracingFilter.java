@@ -1,4 +1,4 @@
-package xyz.wewin.autumn.boot.observability;
+package xyz.wewin.autumn.boot.tracing;
 
 import java.util.HashMap;
 import java.util.Map;
@@ -25,7 +25,7 @@ import xyz.wewin.autumn.api.extension.AutumnInvocation;
 import xyz.wewin.autumn.api.extension.AutumnInvoker;
 
 /**
- * OpenTelemetry 追踪过滤器参考实现（可选依赖，非强制）。
+ * OpenTelemetry 追踪过滤器参考实现（独立 starter，默认不启用）。
  *
  * <ul>
  *   <li>消费端（CLIENT span）：以当前 {@code Context.current()} 为父，创建 span 后把 W3C
@@ -37,9 +37,10 @@ import xyz.wewin.autumn.api.extension.AutumnInvoker;
  *   <li>异常时 {@code recordException} 并标记 {@link StatusCode#ERROR}；span 在 finally 中结束并恢复上下文。</li>
  * </ul>
  *
- * <p>需 classpath 存在 {@code opentelemetry-api}：容器中有 {@code OpenTelemetry} Bean（如 OpenTelemetry
- * Spring Boot starter）时使用该 Bean，否则退回 {@code GlobalOpenTelemetry.get()}（javaagent 模式）。
- * 两者都没有时 tracer 为 noop，过滤器为空操作。关闭开关：{@code autumn.tracing.enabled=false}。</p>
+ * <p>由 {@code autumn-tracing-spring-boot-starter} 的条件装配注册，需显式配置
+ * {@code autumn.tracing.enabled=true} 才生效（默认 false）。容器中有 {@code OpenTelemetry} Bean
+ * （如 OpenTelemetry Spring Boot starter）时使用该 Bean，否则退回 {@code GlobalOpenTelemetry.get()}
+ * （javaagent 模式）；两者都没有时 tracer 为 noop，过滤器为空操作。</p>
  *
  * @author baoxin.zhao
  * @date 2026/12/23

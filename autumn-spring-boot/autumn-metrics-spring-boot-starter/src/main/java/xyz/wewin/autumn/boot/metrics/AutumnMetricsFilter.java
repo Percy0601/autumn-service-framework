@@ -1,4 +1,4 @@
-package xyz.wewin.autumn.boot.observability;
+package xyz.wewin.autumn.boot.metrics;
 
 import java.util.Map;
 import java.util.Objects;
@@ -19,7 +19,7 @@ import xyz.wewin.autumn.api.extension.AutumnInvocation;
 import xyz.wewin.autumn.api.extension.AutumnInvoker;
 
 /**
- * Micrometer 指标过滤器（可选依赖，非强制）。
+ * Micrometer 指标过滤器（独立 starter，默认不启用）。
  *
  * <p>处于消费端/服务端过滤器链最外层，记录每次 RPC 的耗时与结果分类：</p>
  * <ul>
@@ -29,8 +29,8 @@ import xyz.wewin.autumn.api.extension.AutumnInvoker;
  *       service_error / error），保持低基数，不打实例 IP / traceId 等</li>
  * </ul>
  *
- * <p>仅在 classpath 存在 {@code micrometer-core} 且容器中有 {@code MeterRegistry} 时由
- * {@code AutumnAutoConfig} 条件装配；关闭开关：{@code autumn.metrics.enabled=false}。</p>
+ * <p>由 {@code autumn-metrics-spring-boot-starter} 的条件装配注册，需显式配置
+ * {@code autumn.metrics.enabled=true} 才生效（且容器中必须有 {@code MeterRegistry} Bean）。</p>
  *
  * @author baoxin.zhao
  * @date 2026/12/23

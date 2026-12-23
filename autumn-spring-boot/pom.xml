@@ -3,6 +3,8 @@
     <modules>
         <module>autumn-spring-boot-starter</module>
         <module>autumn-spring-boot-autoconfigure</module>
+        <module>autumn-metrics-spring-boot-starter</module>
+        <module>autumn-tracing-spring-boot-starter</module>
     </modules>
     <parent>
         <artifactId>autumn-service-framework</artifactId>

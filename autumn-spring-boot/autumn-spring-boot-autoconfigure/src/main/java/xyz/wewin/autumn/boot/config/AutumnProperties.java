@@ -133,32 +133,6 @@ public class AutumnProperties {
      */
     private Nacos nacos = new Nacos();
 
-    /**
-     * optional micrometer metrics filter config
-     */
-    private Metrics metrics = new Metrics();
-
-    /**
-     * optional opentelemetry tracing filter config
-     */
-    private Tracing tracing = new Tracing();
-
-    @Data
-    public static class Metrics {
-        /**
-         * register the micrometer metrics filter when micrometer-core + MeterRegistry are available, default true
-         */
-        private Boolean enabled = Boolean.TRUE;
-    }
-
-    @Data
-    public static class Tracing {
-        /**
-         * register the opentelemetry tracing filter when opentelemetry-api is available, default true
-         */
-        private Boolean enabled = Boolean.TRUE;
-    }
-
     @Data
     public static class Provider {
         /**
