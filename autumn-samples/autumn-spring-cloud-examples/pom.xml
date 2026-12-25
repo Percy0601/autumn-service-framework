@@ -40,4 +40,23 @@
             </dependency>
         </dependencies>
     </dependencyManagement>
+
+    <build>
+        <plugins>
+            <!--
+                示例模块一律不发布到 Maven Central。
+                注意：本模块的 parent 直接指向根工程（../../pom.xml），不经过 autumn-samples，
+                所以 autumn-samples/pom.xml 里的 skipPublishing 不会继承下来——必须在自身再声明一次，
+                否则 provider / consumer 的 Spring Boot 胖包（-exec.jar，各约 36MB）会被当作附加构件一起推上去，
+                把一次发布撑到 70MB+（v1.1.0-RELEASE 就是这么发生的）。
+            -->
+            <plugin>
+                <groupId>org.sonatype.central</groupId>
+                <artifactId>central-publishing-maven-plugin</artifactId>
+                <configuration>
+                    <skipPublishing>true</skipPublishing>
+                </configuration>
+            </plugin>
+        </plugins>
+    </build>
 </project>

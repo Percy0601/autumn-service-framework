@@ -65,9 +65,16 @@
                     <mainClass>${start-class}</mainClass>
                 </configuration>
             </plugin>
+            <!--
+                示例模块：本地仍然生成 -exec.jar（java -jar 可直接跑），但不作为附加构件 attach，
+                即使哪天漏了 skipPublishing 也不会把 36MB 胖包推到 Central。详见上级 pom 的说明。
+            -->
             <plugin>
                 <groupId>org.springframework.boot</groupId>
                 <artifactId>spring-boot-maven-plugin</artifactId>
+                <configuration>
+                    <attach>false</attach>
+                </configuration>
             </plugin>
         </plugins>
     </build>
